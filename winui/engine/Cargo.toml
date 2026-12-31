@@ -1,0 +1,16 @@
+[package]
+name = "rusty-fetch-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+chrono = "0.4"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
