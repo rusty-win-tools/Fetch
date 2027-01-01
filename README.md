@@ -75,6 +75,13 @@ sidecar sit next to the destination. Removing an unfinished item discards its
 partial file. Check source URLs before queuing. A completed SHA-256 value is
 not publisher authentication by itself.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
