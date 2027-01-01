@@ -1,0 +1,16 @@
+<UserControl
+    x:Class="RustyPreview.DownloadTable"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid RowDefinitions="Auto,*" RowSpacing="6">
+        <Border x:Name="Headings" Padding="12,0,14,0" />
+        <ListView x:Name="Files" Grid.Row="1" SelectionMode="Single"
+                  ItemContainerStyle="{StaticResource ResultItem}" MaxHeight="420">
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <Border DataContextChanged="BindLine" />
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</UserControl>
