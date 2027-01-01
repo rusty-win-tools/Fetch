@@ -13,8 +13,8 @@ public sealed partial class MainWindow
 {
     private readonly StackPanel transferChart = new() { Spacing = 6, Visibility = Visibility.Collapsed };
     private readonly Queue<(DateTime At, ulong Rate)> samples = [];
-    private readonly Grid graph = new() { Height = 60, ColumnSpacing = 1 };
-    private readonly TextBlock peak = Caption("");
+    private readonly Grid graph = new() { Height = 78, ColumnSpacing = 2 };
+    private readonly TextBlock peak = Hint("");
     private DateTime lastSample;
 
     private void TrackRate(ulong rate, bool active)
@@ -30,10 +30,19 @@ public sealed partial class MainWindow
             for (int i = 0; i < capacity; i++)
             {
                 graph.ColumnDefinitions.Add(new ColumnDefinition());
-                var bar = new Rectangle { Fill = accent, VerticalAlignment = VerticalAlignment.Bottom, Height = 0 };
+                var bar = new Rectangle
+                {
+                    Fill = accent, VerticalAlignment = VerticalAlignment.Bottom, Height = 0,
+                    RadiusX = 1.5, RadiusY = 1.5, Stretch = Stretch.Fill
+                };
                 Grid.SetColumn(bar, i);
                 graph.Children.Add(bar);
             }
+            graph.ActualThemeChanged += (_, _) =>
+            {
+                var brush = (Brush)Application.Current.Resources["PreviewAccent"];
+                foreach (Rectangle bar in graph.Children) bar.Fill = brush;
+            };
             transferChart.Children.Add(graph);
             transferChart.Children.Add(peak);
             transferChart.Visibility = Visibility.Visible;
@@ -46,7 +55,9 @@ public sealed partial class MainWindow
         {
             var bar = (Rectangle)graph.Children[index++];
             bar.Height = entry.Rate == 0 ? 1 : Math.Max(2, (double)entry.Rate / max * graph.Height);
-            ToolTipService.SetToolTip(bar, $"{entry.At:T}   ·   {Bytes(entry.Rate)}/s");
+            string reading = $"{entry.At:T}   ·   {Bytes(entry.Rate)}/s";
+            ToolTipService.SetToolTip(bar, reading);
+            AutomationProperties.SetName(bar, reading);
         }
         peak.Text = $"Recent transfer rates   ·   {samples.Count} samples   ·   Peak {Bytes(max)}/s   ·   Last {now:T}";
         AutomationProperties.SetName(graph, peak.Text);
@@ -107,53 +118,76 @@ public sealed partial class MainWindow
         var category = new ComboBox
         {
             ItemsSource = new[] { "All transfers", "Active", "Scheduled", "Paused", "Failed" },
-            SelectedIndex = 0, Visibility = ShowIf(!completed)
+            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 240 };
+        var table = new DownloadTable();
+        table.Configure("File · source", completed ? "Completed" : "Status", completed ? "Size" : "Bytes · rate");
+        var list = table.Rows;
+        list.MaxHeight = completed ? 524 : 390;
         AutomationProperties.SetName(list, completed ? "Completed downloads" : "Queued and active downloads");
         AutomationProperties.SetName(query, completed ? "Search download history" : "Search downloads");
         AutomationProperties.SetName(category, "Download status");
-        var empty = Body(completed ? "No completed downloads yet." : "Choose Add links to queue a download.");
-        var count = Caption("");
-        var inspector = new StackPanel { Spacing = 8 };
-        var section = Card(inspector);
-        section.Visibility = Visibility.Collapsed;
-        panel.Children.Add(Card(new StackPanel { Spacing = 8, Children =
-        {
-            Row(new FontIcon { Glyph = "\uE721", FontSize = 16 }, query, category), count, empty, list
-        } }));
-        panel.Children.Add(section);
-        var title = Heading("");
+        var empty = completed
+            ? RustyUi.Empty("\uE81C", "No completed downloads", "Completed files, checksums and finish times will appear here.")
+            : RustyUi.Empty("\uE896", "No pending downloads", "Add links (Ctrl+N) or drop web links, .txt lists or .url shortcuts here for review.");
+        var noMatch = RustyUi.Empty("\uE721", "No matches", "Clear the filters to see all items.");
+        var count = Hint("");
+        var title = TitleText("");
         var detail = Body("");
+        var source = Hint("");
         var path = Body("");
         var hash = Body("");
         var progress = new ProgressBar { Maximum = 1 };
-        var actions = Bar();
-        var removal = Bar();
-        var tools = Bar();
-        path.IsTextSelectionEnabled = hash.IsTextSelectionEnabled = true;
+        var amount = RustyUi.Cell("", true);
+        amount.TextWrapping = TextWrapping.Wrap;
+        amount.TextTrimming = TextTrimming.None;
+        var rate = RustyUi.Cell("", true);
+        var remaining = RustyUi.Cell("", true);
+        var readings = Stack(progress,
+            RustyUi.Cells((Caption("Transferred"), 1), (amount, 1.7)),
+            RustyUi.Cells((Caption("Speed"), 1), (rate, 1.7)),
+            RustyUi.Cells((Caption("Time left"), 1), (remaining, 1.7)));
+        var actions = RustyUi.Toolbar();
+        actions.Visibility = ShowIf(!completed);
+        var removal = RustyUi.Toolbar();
+        var tools = RustyUi.Toolbar();
+        source.IsTextSelectionEnabled = path.IsTextSelectionEnabled = hash.IsTextSelectionEnabled = true;
         AutomationProperties.SetName(progress, "Selected file download progress");
-        inspector.Children.Add(title);
-        inspector.Children.Add(detail);
-        inspector.Children.Add(progress);
-        inspector.Children.Add(path);
-        inspector.Children.Add(hash);
-        inspector.Children.Add(tools);
-        inspector.Children.Add(actions);
-        inspector.Children.Add(removal);
+        var section = Card(Stack(title, source, detail, readings, actions,
+            RustyUi.Inset(Stack(Caption("Destination"), path, hash)), tools, removal));
+        section.VerticalAlignment = VerticalAlignment.Top;
+        var files = Card(table);
+        files.VerticalAlignment = VerticalAlignment.Top;
+        var workspace = RustyUi.Pair(files, section, 816, 1.4);
+        empty.Visibility = noMatch.Visibility = workspace.Visibility = Visibility.Collapsed;
+        FrameworkElement filters = completed ? query : RustyUi.Pair(query, category, 430, 2.45);
+        panel.Children.Add(Card(RustyUi.Pair(filters, count, completed ? 740 : 690, completed ? .8 : 2.4)));
+        panel.Children.Add(empty);
+        panel.Children.Add(noMatch);
+        panel.Children.Add(workspace);
         Job[] rows = [];
-        string[] labels = [];
+        var activeIds = new HashSet<ulong>();
+        long nextStart = long.MaxValue;
         (ulong Id, string State, bool Active, bool Scheduled, bool Stopping)? shown = null;
         long now = 0;
         bool changing = false;
 
         Transfer? Active(Job row) => status?.Active.FirstOrDefault(t => t.Id == row.Id);
         bool Scheduled(Job row) => row.State == "Ready" && row.Start > now;
+        static string Finished(Job row) => row.At.HasValue ? LocalTime(row.At.Value) : "Unknown time";
         string Description(Job row) => completed
-            ? $"{Bytes(row.Bytes)}   ·   {LocalTime(row.At ?? 0)}"
+            ? $"{Bytes(row.Bytes)}   ·   {Finished(row)}"
             : Active(row)?.Phase ?? (Scheduled(row)
                 ? $"{(row.Retries > 0 ? $"Retry {row.Retries}" : "Scheduled")}   ·   {LocalTime(row.Start)}"
                 : row.State == "Ready" ? "Queued" : row.State);
+
+        DownloadLine Line(Job row)
+        {
+            if (completed) return new(row.Id, row.Name, row.Source, Finished(row), Bytes(row.Bytes), row.Verified ? "Matched" : "");
+            var active = Active(row);
+            return new(row.Id, row.Name, row.Source, Description(row),
+                active == null ? "—" : Bytes(active.Bytes), active == null ? "" : $"{Bytes(active.Speed)}/s");
+        }
 
         void Select()
         {
@@ -164,25 +198,26 @@ public sealed partial class MainWindow
             var transfer = Active(row);
             title.Text = row.Name;
             detail.Text = Description(row);
-            path.Text = $"{row.Source}\n{row.Path}";
-            hash.Text = $"{(completed ? "SHA-256" : "Expected SHA-256")}   {row.Hash}";
+            source.Text = row.Source;
+            path.Text = row.Path;
+            hash.Text = $"{(completed ? "SHA-256" : "Expected SHA-256")}\n{row.Hash}";
             hash.Visibility = ShowIf(!string.IsNullOrEmpty(row.Hash));
             if (row.Error != null) detail.Text += $"   ·   {row.Error}";
             if (row.Verified) detail.Text += "   ·   Matched the supplied SHA-256";
             if (row.Retries > 0 && !Scheduled(row)) detail.Text += $"   ·   {row.Retries} retries";
-            progress.Visibility = ShowIf(transfer != null);
+            readings.Visibility = ShowIf(transfer != null);
             if (transfer != null)
             {
-                string amount = Bytes(transfer.Bytes);
+                amount.Text = Bytes(transfer.Bytes);
                 progress.IsIndeterminate = transfer.Total is not > 0;
                 if (transfer.Total is ulong total && total > 0)
                 {
                     progress.Value = Math.Min(1, (double)transfer.Bytes / total);
-                    amount += $" of {Bytes(total)} ({progress.Value:P0})";
+                    amount.Text += $" of {Bytes(total)} ({progress.Value:P0})";
                 }
-                detail.Text += $"   ·   {amount}   ·   {Bytes(transfer.Speed)}/s";
-                if (transfer.Speed > 0 && transfer.Total is ulong size && size > transfer.Bytes)
-                    detail.Text += $"   ·   {(size - transfer.Bytes) / transfer.Speed} s left";
+                rate.Text = $"{Bytes(transfer.Speed)}/s";
+                remaining.Text = transfer.Speed > 0 && transfer.Total is ulong size && size > transfer.Bytes
+                    ? $"{(size - transfer.Bytes) / transfer.Speed} s" : "—";
             }
             var identity = (row.Id, row.State, transfer != null, Scheduled(row), transfer?.Phase == "Pausing");
             if (shown == identity) return;
@@ -202,7 +237,7 @@ public sealed partial class MainWindow
             if (transfer != null)
             {
                 if (transfer.Phase != "Pausing") actions.Children.Add(Change("Pause", "pause"));
-                else actions.Children.Add(Caption("Waiting for the current request to stop…"));
+                else actions.Children.Add(Hint("Waiting for the current request to stop…"));
                 return;
             }
             if (!completed)
@@ -216,7 +251,7 @@ public sealed partial class MainWindow
                 removal.Children.Add(Change("Forget only", "forget",
                     "Stop tracking this transfer and forget its link. Any unfinished file and resume metadata stay on disk and cannot be resumed from the queue."));
             }
-            (completed ? actions : removal).Children.Add(Change("Remove", "remove", completed
+            removal.Children.Add(Change("Remove", "remove", completed
                 ? "Forget this history entry and its link. The downloaded file is kept."
                 : "Forget this transfer and delete its unfinished partial data."));
         }
@@ -224,10 +259,17 @@ public sealed partial class MainWindow
         void Display()
         {
             now = DateTimeOffset.Now.ToUnixTimeSeconds();
+            activeIds.Clear();
+            if (!completed && status != null)
+            {
+                activeIds.UnionWith(status.Active.Select(t => t.Id));
+                nextStart = jobs.Where(Scheduled).Select(row => row.Start).DefaultIfEmpty(long.MaxValue).Min();
+            }
             var previous = rows.ElementAtOrDefault(list.SelectedIndex)?.Id;
+            string filter = query.Text.Trim();
             var found = jobs.Where(row => (row.State == "Complete") == completed &&
-                (row.Name.Contains(query.Text.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                 row.Source.Contains(query.Text.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (row.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                 row.Source.Contains(filter, StringComparison.OrdinalIgnoreCase)) &&
                 (category.SelectedIndex switch
                 {
                     1 => Active(row) != null,
@@ -240,18 +282,17 @@ public sealed partial class MainWindow
             count.Text = completed
                 ? $"{rows.Length} completed   ·   {Bytes((ulong)rows.Sum(row => (double)row.Bytes))}   ·   {rows.Count(row => row.Verified)} matched a publisher checksum"
                 : $"{rows.Length} transfers shown";
-            var text = rows.Select(row => $"{row.Name}   ·   {Description(row)}   ·   {row.Source}").ToArray();
-            if (!text.SequenceEqual(labels))
+            changing = true;
+            try
             {
-                changing = true;
-                labels = text;
-                list.ItemsSource = labels;
-                list.SelectedIndex = rows.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(rows, row => row.Id == previous));
-                changing = false;
+                int selected = rows.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(rows, row => row.Id == previous));
+                table.Show(rows.Select(Line).ToArray(), selected);
             }
-            empty.Visibility = ShowIf(rows.Length == 0);
-            empty.Text = category.SelectedIndex > 0 || query.Text.Length > 0 ? "No matches. Clear the filters to see all items."
-                : completed ? "Completed files, checksums and finish times will appear here." : "Choose Add links to queue a download.";
+            finally { changing = false; }
+            bool filtered = category.SelectedIndex > 0 || filter.Length > 0;
+            workspace.Visibility = ShowIf(rows.Length > 0);
+            noMatch.Visibility = ShowIf(rows.Length == 0 && filtered);
+            empty.Visibility = ShowIf(rows.Length == 0 && !filtered);
             Select();
         }
 
@@ -267,6 +308,31 @@ public sealed partial class MainWindow
             list.SelectedIndex = index;
             list.ScrollIntoView(list.SelectedItem);
         };
-        QueueChanged += Display;
+        QueueChanged += () =>
+        {
+            if (status == null) return;
+            long clock = DateTimeOffset.Now.ToUnixTimeSeconds();
+            if (status.Jobs != null || (!completed && (clock < now || clock >= nextStart ||
+                !activeIds.SetEquals(status.Active.Select(t => t.Id)))))
+            {
+                Display();
+                return;
+            }
+            if (completed) return;
+            // Between revisions the engine sends progress only for active transfers.
+            int selected = list.SelectedIndex;
+            changing = true;
+            try
+            {
+                foreach (var transfer in status.Active)
+                {
+                    int index = Array.FindIndex(rows, row => row.Id == transfer.Id);
+                    if (index >= 0) table.Update(index, Line(rows[index]));
+                }
+                if (list.SelectedIndex != selected) list.SelectedIndex = selected;
+            }
+            finally { changing = false; }
+            Select();
+        };
     }
 }

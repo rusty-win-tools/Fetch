@@ -18,11 +18,11 @@ public sealed partial class MainWindow
     private sealed record Batch(ulong Token, int Count, string[] Names, string[] Origins, int Insecure, string Folder, bool Paused, string Start);
 
     private readonly DispatcherTimer queueTimer = new();
-    private readonly TextBlock totals = Heading("Reading queue…");
-    private readonly TextBlock queueNote = Body("");
+    private readonly TextBlock totals = TitleText("Reading queue…");
+    private readonly TextBlock queueNote = Hint("");
     private readonly TextBox links = new()
     {
-        Header = "HTTP or HTTPS links, one per line", AcceptsReturn = true, MinHeight = 135, MaxHeight = 245,
+        Header = "HTTP or HTTPS links, one per line", AcceptsReturn = true, MinHeight = 185, MaxHeight = 330,
         TextWrapping = TextWrapping.Wrap, PlaceholderText = "Paste up to 500 links or drop .txt and .url files for review.",
         IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
     };
@@ -31,16 +31,16 @@ public sealed partial class MainWindow
     private readonly TextBox schedule = new() { Header = "Local start time", PlaceholderText = "Now or YYYY-MM-DD HH:MM" };
     private readonly TextBlock folder = Body("Choose a local NTFS destination.");
     private readonly TextBlock defaultFolder = Body("No default download folder selected.");
-    private readonly TextBlock draftCount = Caption("0 of 500 links");
+    private readonly TextBlock draftCount = Hint("0 of 500 links");
     private readonly NumberBox slots = Limit("Simultaneous downloads", 1, 8);
     private readonly NumberBox retries = Limit("Retries after network interruptions", 0, 8);
     private readonly NumberBox speed = Limit("KiB/s per transfer · 0 is unlimited", 0, 1_024_000);
-    private readonly StackPanel queueCommands = Bar();
+    private readonly Panel queueCommands = RustyUi.Toolbar();
     private readonly StackPanel downloads = new() { Spacing = 10 };
     private readonly StackPanel history = new() { Spacing = 10 };
     private readonly ContentControl editor = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel form = new() { Spacing = 12 };
-    private readonly StackPanel intakeCommands = Bar();
+    private readonly Panel intakeCommands = RustyUi.Toolbar();
     private ScrollViewer? intakePage;
     private QueueStatus? status;
     private Job[] jobs = [];
@@ -50,23 +50,53 @@ public sealed partial class MainWindow
     private Action<ulong>? selectDownload;
 
     private static TextBlock Body(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
+    private static TextBlock Hint(string text)
+    {
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        return note;
+    }
+
+    private static TextBlock TitleText(string text)
+    {
+        var title = Heading(text);
+        title.TextWrapping = TextWrapping.Wrap;
+        title.TextTrimming = TextTrimming.None;
+        return title;
+    }
+
+    private static int CountLinks(string text)
+    {
+        int count = 0;
+        var input = text.AsSpan();
+        foreach (var segment in input.SplitAny("\r\n"))
+        {
+            var line = input[segment].Trim();
+            if (line.Length > 0 && line[0] != '#') count++;
+        }
+        return count;
+    }
+
     private static NumberBox Limit(string label, int min, int max) => new()
     {
         Header = label, Minimum = min, Maximum = max, SmallChange = 1,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline
     };
 
-    private static StackPanel Bar(params UIElement[] buttons)
+    private static StackPanel Stack(params UIElement[] items)
     {
-        var panel = new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal };
-        foreach (var button in buttons) panel.Children.Add(button);
+        var panel = new StackPanel { Spacing = 8 };
+        foreach (var item in items) panel.Children.Add(item);
         return panel;
     }
 
     private static ScrollViewer DownloadPage(params UIElement[] items)
     {
-        var panel = new StackPanel { Spacing = 12, Padding = new(0, 0, 12, 20) };
-        foreach (var item in items) panel.Children.Add(item);
+        var panel = Stack(items);
+        panel.Spacing = 12;
+        panel.Padding = new(0, 0, 8, 12);
         return new ScrollViewer { Content = panel };
     }
 
@@ -96,70 +126,64 @@ public sealed partial class MainWindow
         AddAccelerator(VirtualKey.N, VirtualKeyModifiers.Control, () => { GoTo(1); links.Focus(FocusState.Keyboard); });
         BuildList(downloads, false);
         BuildList(history, true);
-        var queue = DownloadPage(
-            Card(new StackPanel { Spacing = 8, Children = { totals, queueNote, transferChart, queueCommands } }), downloads);
+        var queue = DownloadPage(Card(Stack(RustyUi.Pair(Stack(totals, queueNote), queueCommands, 665, 1.8),
+            transferChart)), downloads);
         intakePage = DownloadPage(editor);
         AcceptLists(queue);
         AcceptLists(intakePage);
-        AddPage("Downloads", "\uE896", queue, RefreshQueueAsync, ActionButton("Add links", () => { GoTo(1); return Task.CompletedTask; }, true));
+        var addLinks = ActionButton("Add links", () => { GoTo(1); links.Focus(FocusState.Keyboard); return Task.CompletedTask; }, true);
+        ToolTipService.SetToolTip(addLinks, "Add links (Ctrl+N)");
+        AddPage("Downloads", "\uE896", queue, RefreshQueueAsync, addLinks);
 
         editor.Content = form;
+        folder.IsTextSelectionEnabled = defaultFolder.IsTextSelectionEnabled = true;
         links.TextChanged += (_, _) =>
         {
-            int count = links.Text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Count(line => !line.StartsWith('#'));
+            int count = CountLinks(links.Text);
             draftCount.Text = $"{count:N0} of 500 links" + (count > 500 ? " · Split this list before reviewing." : "");
         };
-        form.Children.Add(Card(new StackPanel { Spacing = 10, Children =
+        var editLinks = RustyUi.Toolbar(ActionButton("Import lists…", ImportAsync), ActionButton("Clear draft", async () =>
         {
-            Heading("Source and destination"), links,
-            Bar(draftCount, ActionButton("Clear draft", async () =>
-            {
-                if (HasDraft && await ConfirmAsync("Clear this draft?",
-                    "Discard these links, schedule, name and checksum. The folder, Browser page and queue stay unchanged.", "Clear draft"))
-                    ResetDraft();
-            })), folder,
-            Bar(ActionButton("Choose folder…", async () =>
-            {
-                if (await OpenFolderAsync() is not string path) return;
-                folder.Text = destination = await CheckFolderAsync(path);
-            }), ActionButton("Use Downloads", async () =>
-            {
-                var path = (await CallAsync(new { op = "downloads_folder" })).GetString()
-                    ?? throw new IOException("Choose a local download folder.");
-                folder.Text = destination = path;
-            }), ActionButton("Import lists…", ImportAsync)),
-            Body("Suggestions are numbered if needed. A custom name must be free. Fetch never replaces or runs a download.")
-        } }));
-        form.Children.Add(Card(new StackPanel { Spacing = 10, Children =
+            if (HasDraft && await ConfirmAsync("Clear this draft?",
+                "Discard these links, schedule, name and checksum. The folder, Browser page and queue stay unchanged.", "Clear draft"))
+                ResetDraft();
+        }));
+        var choose = RustyUi.Toolbar(ActionButton("Choose folder…", async () =>
         {
-            Heading("Schedule and verify"), schedule,
-            Bar(ScheduleButton("Now", 0), ScheduleButton("In 1 hour", 1), ScheduleButton("Tomorrow", 24)),
-            Body("Keep Fetch open to start on time. Reopened queues wait for Resume queue."), name, checksum,
-            Body("Check that you trust each source. The local queue and history contain full links, including private query strings.")
-        } }));
+            if (await OpenFolderAsync() is not string path) return;
+            folder.Text = destination = await CheckFolderAsync(path);
+        }), ActionButton("Use Downloads", async () =>
+        {
+            var path = (await CallAsync(new { op = "downloads_folder" })).GetString()
+                ?? throw new IOException("Choose a local download folder.");
+            folder.Text = destination = path;
+        }));
+        var source = Card(Stack(links, RustyUi.Pair(draftCount, editLinks, 390, .64),
+            Heading("Destination"), RustyUi.Inset(folder), choose,
+            Hint("Suggested names are numbered if needed. Custom names must be free. Fetch never replaces or runs a download.")));
+        var options = Card(Stack(Heading("Schedule and verify"), schedule,
+            RustyUi.Toolbar(ScheduleButton("Now", 0), ScheduleButton("In 1 hour", 1), ScheduleButton("Tomorrow", 24)),
+            Hint("Keep Fetch open to start on time. Reopened queues wait for Resume queue."), name, checksum,
+            RustyUi.Inset(Hint("Check that you trust each source. The local queue and history contain full links, including private query strings."))));
+        options.VerticalAlignment = VerticalAlignment.Top;
+        form.Children.Add(RustyUi.Pair(source, options, 785, 1.25));
         var pause = ActionButton("Pause queue", ToggleQueueAsync);
         QueueChanged += () => pause.Content = status?.Paused == true ? "Resume queue" : "Pause queue";
         intakeCommands.Children.Add(pause);
         intakeCommands.Children.Add(ActionButton("Review downloads", ReviewAsync, true));
         AddPage("Add links", "\uE710", intakePage, commands: intakeCommands);
         AddPage("History", "\uE81C", DownloadPage(history), RefreshQueueAsync, ActionButton("Clear history", ClearHistoryAsync));
-        AddPage("Preferences", "\uE713", DownloadPage(Card(new StackPanel { Spacing = 8, Children =
-        {
-            Heading("Download location"), defaultFolder, ActionButton("Change default folder…", SaveLocationAsync),
-            Body("New drafts use this local folder. Adding a batch remembers its destination. Existing transfers keep their original targets.")
-        } }), Card(new StackPanel { Spacing = 12, Children =
-        {
-            Heading("Queue limits"), slots, retries, speed,
-            Body("Speed limits apply when starting or resuming. Reducing the slot count does not interrupt existing downloads."),
-            ActionButton("Save limits", SaveLimitsAsync, true)
-        } }), Card(new StackPanel { Spacing = 8, Children =
-        {
-            Heading("Local storage"),
-            Body("Only this preview uses its queue. Partial downloads and resume metadata stay beside the destination. Completed files are marked with the Windows Internet zone."),
-            Body("Remove discards verified partial data. Forget only removes the queue entry and leaves partial data on disk. Clearing history forgets links, not completed files."),
-            ActionButton("Open preview data folder", ShowQueueFolderAsync)
-        } })));
+        var limits = Card(Stack(Heading("Queue limits"), RustyUi.Tiles(new[] { slots, retries, speed }, 244, 3),
+            Hint("Speed limits apply when starting or resuming. Reducing the slot count doesn’t interrupt existing downloads."),
+            ActionButton("Save limits", SaveLimitsAsync, true)));
+        var location = Card(Stack(Heading("Download location"), RustyUi.Inset(defaultFolder),
+            ActionButton("Change default folder…", SaveLocationAsync),
+            Hint("Adding a batch remembers its destination for new drafts. Existing transfers keep their original targets.")));
+        var storage = Card(Stack(Heading("Local storage"),
+            Body("Partial downloads and resume metadata stay beside the destination. Completed files are marked with the Windows Internet zone."),
+            Hint("Remove discards verified partial data. Forget only removes the queue entry and leaves partial data on disk. Clearing history forgets links, not completed files."),
+            ActionButton("Open data folder", ShowQueueFolderAsync)));
+        AddPage("Preferences", "\uE713", DownloadPage(limits, RustyUi.Pair(location, storage, 725)));
         BuildBrowser();
     }
 
@@ -196,7 +220,7 @@ public sealed partial class MainWindow
     {
         string path = (await CallAsync(new { op = "data_folder" })).GetString() ?? throw new IOException("Queue folder unavailable.");
         if (!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(path)))
-            throw new IOException("Couldn’t open the preview data folder.");
+            throw new IOException("Couldn’t open the Fetch data folder.");
     }
 
     private async Task ToggleQueueAsync()
@@ -232,31 +256,36 @@ public sealed partial class MainWindow
             var draft = new { op = "review", links = links.Text, name = name.Text, hash = checksum.Text, time = schedule.Text, folder = destination };
             var batch = (await CallAsync(draft)).Deserialize<Batch>(JsonSerializerOptions.Web)
                 ?? throw new InvalidDataException("Could not review links.");
-            var targets = new ListView { MaxHeight = 245, SelectionMode = ListViewSelectionMode.Single };
+            var files = new DownloadTable();
+            files.Configure("File name", "Source site", "#", .36);
+            var targets = files.Rows;
+            targets.MaxHeight = 390;
             var selected = Body("");
             selected.IsTextSelectionEnabled = true;
             AutomationProperties.SetName(targets, "Reviewed file names and source sites");
-            targets.ItemsSource = batch.Names.Zip(batch.Origins, (item, site) => $"{item}   ·   {site}").ToArray();
             targets.SelectionChanged += (_, _) =>
             {
                 int i = targets.SelectedIndex;
-                if (i >= 0) selected.Text = $"{batch.Origins[i]}\n{System.IO.Path.Combine(batch.Folder, batch.Names[i])}";
+                selected.Text = i < 0 ? "Select a file to review its target." :
+                    $"{batch.Origins[i]}\n{System.IO.Path.Combine(batch.Folder, batch.Names[i])}";
             };
-            targets.SelectedIndex = 0;
+            files.Show(batch.Names.Select((item, index) => new DownloadLine((ulong)index, item, "",
+                batch.Origins[index], $"{index + 1}")).ToArray(), 0);
             string timing = $"Start: {batch.Start}" + (batch.Paused ? " · Queue paused; resume separately." : "");
             string safety = $"{batch.Origins.Distinct().Count()} source site(s)   ·   {batch.Insecure} unencrypted HTTP link(s)";
-            editor.Content = Card(new StackPanel { Spacing = 10, Children =
-            {
-                Heading($"Review {batch.Count} download(s)"), Body($"{timing}\n{safety}"), targets, selected,
-                Body(string.IsNullOrWhiteSpace(checksum.Text) ? "No publisher checksum supplied." : $"Expected SHA-256: {checksum.Text}"),
-                Body("Names include any collision suffixes. No requests yet. Review expires after five minutes. Edit links to recheck the original addresses."),
-                Bar(ActionButton("Add to queue…", () => CommitAsync(batch, timing, safety), true),
-                    ActionButton("Edit links", async () =>
-                    {
-                        try { await ChangeAsync(new { op = "discard" }); }
-                        finally { RestoreForm(); }
-                    }))
-            } });
+            var actions = RustyUi.Toolbar(ActionButton("Add to queue…", () => CommitAsync(batch, timing, safety), true),
+                ActionButton("Edit links", async () =>
+                {
+                    try { await ChangeAsync(new { op = "discard" }); }
+                    finally { RestoreForm(); }
+                }));
+            var summary = Stack(Heading(batch.Count == 1 ? "Review 1 download" : $"Review {batch.Count} downloads"),
+                Body(timing), Body(safety));
+            var checks = Stack(Heading("Selected destination"), selected,
+                Hint(string.IsNullOrWhiteSpace(checksum.Text) ? "No publisher checksum supplied." : $"Expected SHA-256: {checksum.Text}"),
+                Hint("Names include any collision suffixes. No requests yet. Review expires after five minutes. Edit links to recheck the original addresses."),
+                actions);
+            editor.Content = Card(Stack(summary, RustyUi.Pair(files, RustyUi.Inset(checks), 755, 1.31)));
             intakeCommands.Visibility = Visibility.Collapsed;
             intakePage?.ChangeView(null, 0, null);
         }
@@ -306,10 +335,10 @@ public sealed partial class MainWindow
             queueTimer.Stop();
             queueUnavailable = true;
             totals.Text = "Queue unavailable";
-            queueNote.Text = "Retry after checking the preview data folder and storage.";
+            queueNote.Text = "Check the Fetch data folder and available storage, then retry.";
             queueCommands.Children.Clear();
             queueCommands.Children.Add(ActionButton("Retry", RefreshQueueAsync));
-            queueCommands.Children.Add(ActionButton("Open preview data folder", ShowQueueFolderAsync));
+            queueCommands.Children.Add(ActionButton("Open data folder", ShowQueueFolderAsync));
             throw;
         }
         finally { polling = false; }

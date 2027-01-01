@@ -183,9 +183,7 @@ impl Downloads {
             .truncate(false)
             .share_mode(0)
             .open(dir.join("queue.lock"))
-            .context(
-                "Cannot lock the preview queue. Close other Fetch preview windows and retry.",
-            )?;
+            .context("Cannot lock the Fetch queue. Close other Fetch windows and retry.")?;
         let path = dir.join("queue.json");
         if path.try_exists()? {
             ensure!(
@@ -224,7 +222,7 @@ impl Downloads {
         }
         let result = (|| -> Result<()> {
             let mut file = tempfile::NamedTempFile::new_in(
-                self.path.parent().context("Missing preview folder.")?,
+                self.path.parent().context("Missing Fetch folder.")?,
             )?;
             serde_json::to_writer(&mut file, &self.queue)?;
             ensure!(

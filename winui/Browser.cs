@@ -12,35 +12,39 @@ public sealed partial class MainWindow
     private sealed record Incoming(string Links, int Count, int Existing, string[] Origins, int Insecure);
     private readonly TextBox browserLinks = new()
     {
-        Header = "Copied download links", AcceptsReturn = true, MinHeight = 120, MaxHeight = 260,
+        Header = "Copied download links", AcceptsReturn = true, MinHeight = 220, MaxHeight = 360,
         PlaceholderText = "Paste a link address or a list, one per line.",
         TextWrapping = TextWrapping.Wrap, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
     };
 
     private void BuildBrowser()
     {
-        var page = DownloadPage(
-            Card(new StackPanel { Spacing = 10, Children =
+        var count = Hint("No links pasted");
+        void CountDraft()
+        {
+            int copied = CountLinks(browserLinks.Text);
+            int existing = CountLinks(links.Text);
+            count.Text = $"{copied:N0} pasted · {existing:N0} in the draft" +
+                (copied + existing > 500 ? " · Split the list before reviewing." : "");
+        }
+        browserLinks.TextChanged += (_, _) => CountDraft();
+        links.TextChanged += (_, _) => CountDraft();
+        var commands = RustyUi.Toolbar(ActionButton("Review links", () => StageAsync(null, browserLinks.Text, true), true),
+            ActionButton("Import lists…", ImportAsync), ActionButton("Clear", async () =>
             {
-                Heading("Bring links from your browser"),
-                Body("In Edge, Chrome or another browser, copy the download link address and paste it below. You can also drop a web link or choose local shortcuts. Fetch checks the addresses offline."),
-                browserLinks,
-                Bar(ActionButton("Review links", () => StageAsync(null, browserLinks.Text, true), true),
-                    ActionButton("Import lists…", ImportAsync),
-                    ActionButton("Clear", async () =>
-                    {
-                        if (!importing && browserLinks.Text.Length > 0 &&
-                            await ConfirmAsync("Clear copied links?", "The download draft and queue will not change.", "Clear"))
-                            browserLinks.Text = "";
-                    }))
-            } }),
-            Card(new StackPanel { Spacing = 8, Children =
-            {
-                Heading("Only addresses you choose"),
-                Body("No browser extension, browser registration, automatic clipboard monitoring, cookies or login details. Use public direct links, not pages that require signing in."),
-                Body("Select up to 64 local UTF-8 .txt lists or .url files, at most 1 MiB each. A single-address .url handoff is also supported. Source files are never changed."),
-                Body("Up to 500 links including your draft. Fragments are removed. Review private query strings before approving downloads; full addresses are kept in the local queue and history.")
-            } }));
+                if (!importing && browserLinks.Text.Length > 0 &&
+                    await ConfirmAsync("Clear copied links?", "The download draft and queue will not change.", "Clear"))
+                    browserLinks.Text = "";
+            }));
+        var paste = Card(Stack(Hint("Copy a download address from your browser or drop a web link here. Fetch checks addresses offline."),
+            browserLinks, count, commands));
+        var help = Card(Stack(Heading("Only addresses you choose"),
+            Body("Use public direct links, not pages that require signing in. No extension, browser registration, automatic clipboard monitoring, cookies or login details."),
+            Heading("Local lists and shortcuts"),
+            Body("Choose up to 64 UTF-8 .txt lists or .url files, at most 1 MiB each. A single-address .url handoff is supported. Source files are never changed."),
+            RustyUi.Inset(Hint("Up to 500 links including your draft. Fragments are removed. Check private query strings before approval. Full addresses stay in the local queue and history."))));
+        help.VerticalAlignment = VerticalAlignment.Top;
+        var page = DownloadPage(RustyUi.Pair(paste, help, 750, 1.32));
         AcceptLists(page);
         AddPage("Browser", "\uE774", page);
     }
